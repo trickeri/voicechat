@@ -121,14 +121,14 @@ fn copy(text: &str) -> Result<(), String> {
             }
         }
     }
-    eprintln!("voicechat: clipboard didn't settle to our text within timeout");
+    vlog!("voicechat: clipboard didn't settle to our text within timeout");
     Ok(())
 }
 
 /// Synthesize the paste keystroke for `combo`, falling back to `ctrl+v` on an unknown combo.
 fn synthesize(combo: &str) -> Result<(), String> {
     let seq = build_seq(combo).unwrap_or_else(|| {
-        eprintln!("voicechat: unrecognized paste combo '{combo}', using ctrl+v");
+        vlog!("voicechat: unrecognized paste combo '{combo}', using ctrl+v");
         build_seq("ctrl+v").unwrap()
     });
     let refs: Vec<&str> = seq.iter().map(|s| s.as_str()).collect();
@@ -155,29 +155,29 @@ pub fn deliver(text: &str, bus: &Bus) -> Result<(), String> {
         Mode::Paste { combo } => {
             copy(text)?;
             if dry {
-                eprintln!("voicechat: dry paste (clipboard set, no keystroke)");
+                vlog!("voicechat: dry paste (clipboard set, no keystroke)");
                 return Ok(());
             }
-            eprintln!("voicechat: paste -> {app} ({combo})");
+            vlog!("voicechat: paste -> {app} ({combo})");
             synthesize(&combo)
         }
         Mode::Clipboard => {
             copy(text)?;
-            eprintln!("voicechat: clipboard only ({app}) — left for manual paste");
+            vlog!("voicechat: clipboard only ({app}) — left for manual paste");
             Ok(())
         }
         Mode::Emit => {
             // Copy as a fallback so nothing is lost if no socket client is listening, but do
             // not synthesize a keystroke — the forked app consumes the broadcast.
             copy(text)?;
-            eprintln!("voicechat: emit ({app}) — sent on socket, not pasting");
+            vlog!("voicechat: emit ({app}) — sent on socket, not pasting");
             Ok(())
         }
         Mode::System => {
             // No window focused (the desktop): a system-wide voice command. Broadcast only — no
             // paste and no clipboard copy (a command shouldn't linger on the clipboard). The
             // systemvoicecommands service consumes mode=="system" lines off the socket.
-            eprintln!("voicechat: system command (no focus) — sent on socket");
+            vlog!("voicechat: system command (no focus) — sent on socket");
             Ok(())
         }
     }

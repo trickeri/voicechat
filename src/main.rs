@@ -7,6 +7,8 @@
 //! Flow: toggle -> capture mic (publish generic JSON status) -> toggle again ->
 //! NulSpeech2Text -> clipboard + smart paste -> idle.
 
+#[macro_use]
+mod flog;
 mod bus;
 mod capture;
 mod clean;
@@ -36,8 +38,12 @@ fn main() {
     match arg.as_str() {
         "toggle" | "start" | "stop" => send_toggle(),
         "" | "run" | "daemon" => run_daemon(),
+        "last" | "history" => {
+            let n = std::env::args().nth(2).and_then(|v| v.parse().ok()).unwrap_or(10);
+            flog::print_last(n);
+        }
         other => {
-            eprintln!("voicechat: unknown command '{other}'. Use: toggle | run");
+            vlog!("voicechat: unknown command '{other}'. Use: toggle | run | last [N]");
             std::process::exit(2);
         }
     }
@@ -53,12 +59,12 @@ fn send_toggle() {
             // SAFETY: kill(2) with a parsed pid and a fixed signal.
             let rc = unsafe { libc::kill(pid, SIGUSR1) };
             if rc != 0 {
-                eprintln!("voicechat: daemon (pid {pid}) not reachable — is it running?");
+                vlog!("voicechat: daemon (pid {pid}) not reachable — is it running?");
                 std::process::exit(1);
             }
         }
         None => {
-            eprintln!("voicechat: no running daemon (missing {:?}). Start the service first.", pid_file());
+            vlog!("voicechat: no running daemon (missing {:?}). Start the service first.", pid_file());
             std::process::exit(1);
         }
     }
@@ -90,7 +96,7 @@ fn run_daemon() {
     // Single-instance pid file.
     let _ = std::fs::write(pid_file(), std::process::id().to_string());
     state::write("idle", 0.0);
-    eprintln!("voicechat: daemon up (pid {}), endpoint {}", std::process::id(), stt::endpoint());
+    vlog!("voicechat: daemon up (pid {}), endpoint {}", std::process::id(), stt::endpoint());
 
     // Transcript broadcast socket: every transcript is pushed here for any app to consume.
     let bus = bus::Bus::start();
@@ -122,7 +128,7 @@ fn run_daemon() {
                     // Compare its wall-clock stamp to when you *felt* you pressed the key, and to
                     // the "recording ENDED" line below — the gap between them is the tail window
                     // where any trailing speech would be lost.
-                    eprintln!(
+                    vlog!(
                         "voicechat: [{}] HOTKEY-END pressed (SIGUSR1 toggle) — {:.2}s into recording (started [{}])",
                         clock::stamp(),
                         s.started.elapsed().as_secs_f32(),
@@ -131,8 +137,8 @@ fn run_daemon() {
                     // DIAG: a SIGUSR1 toggle is the *only* non-keyboard way a recording stops.
                     // If a cutoff shows this with no preceding any-key-stop line, a phantom
                     // toggle (taskbar hex, gesture daemon, stray `voicechat toggle`) ended it.
-                    eprintln!("voicechat: stop reason = SIGUSR1 toggle (hotkey / taskbar / CLI)");
-                    stop_and_process(s, &bus, stop_at); // normal hotkey stop — no guard set
+                    vlog!("voicechat: stop reason = SIGUSR1 toggle (hotkey / taskbar / CLI)");
+                    stop_and_process(s, &bus, stop_at, "SIGUSR1-toggle"); // normal hotkey stop — no guard set
                 } else if last_keystop.map_or(true, |t| t.elapsed() >= ECHO_GUARD) {
                     // No-focus routing: if nothing is focused (the desktop), this hotkey is an
                     // OS voice-command trigger, not dictation. Hand off to `voiceagent command`
@@ -140,17 +146,17 @@ fn run_daemon() {
                     // recording here — otherwise we'd double-record. When a window IS focused,
                     // fall through to normal dictation below.
                     if no_window_focused() {
-                        eprintln!("voicechat: no focus -> handing off to `voiceagent command`");
+                        vlog!("voicechat: no focus -> handing off to `voiceagent command`");
                         spawn_voiceagent_command();
                         continue;
                     }
                     match start_listening(tx.clone()) {
                         Ok(s) => {
                             session = Some(s);
-                            eprintln!("voicechat: listening");
+                            vlog!("voicechat: listening");
                         }
                         Err(e) => {
-                            eprintln!("voicechat: capture failed: {e}");
+                            vlog!("voicechat: capture failed: {e}");
                             flash_error();
                         }
                     }
@@ -162,7 +168,7 @@ fn run_daemon() {
                     // TIMELINE: exact instant the any-key stop was seen (paired with keywatch's
                     // "any-key-stop fired on <Key>" line, which names the key). Same purpose as the
                     // SIGUSR1 branch above — anchor the END moment on the wall clock.
-                    eprintln!(
+                    vlog!(
                         "voicechat: [{}] HOTKEY-END pressed (any-key-stop) — {:.2}s into recording (started [{}])",
                         clock::stamp(),
                         s.started.elapsed().as_secs_f32(),
@@ -170,13 +176,13 @@ fn run_daemon() {
                     );
                     // DIAG: paired with the `any-key-stop fired on <Key>` line from keywatch,
                     // this confirms a keyboard key (not a signal) ended the recording.
-                    eprintln!("voicechat: stop reason = any-key-stop (keyboard)");
-                    stop_and_process(s, &bus, stop_at);
+                    vlog!("voicechat: stop reason = any-key-stop (keyboard)");
+                    stop_and_process(s, &bus, stop_at, "any-key-stop");
                     last_keystop = Some(Instant::now());
                 }
             }
             Ev::Shutdown => {
-                eprintln!("voicechat: shutting down");
+                vlog!("voicechat: shutting down");
                 if let Some(mut s) = session.take() {
                     if let Some(kw) = s.keywatch.take() {
                         kw.stop();
@@ -201,7 +207,7 @@ fn start_listening(tx: mpsc::Sender<Ev>) -> Result<Session, String> {
     let started_wall = clock::stamp();
     // TIMELINE anchor: everything downstream (hotkey-end, recording-ended, transcribe, deliver)
     // reports its offset from here, and this wall-clock is echoed on the stop lines.
-    eprintln!("voicechat: [{started_wall}] recording START");
+    vlog!("voicechat: [{started_wall}] recording START");
     state::write("listening", 0.0);
     play_sound("VOICECHAT_SOUND_START");
 
@@ -238,7 +244,7 @@ fn start_listening(tx: mpsc::Sender<Ev>) -> Result<Session, String> {
 /// `stop_at` is the monotonic instant the END hotkey/key was seen (captured by the caller the
 /// moment the event arrived, before any teardown), so every "since HOTKEY-END" delta below is
 /// measured from the real key event, not from where this function happens to start running.
-fn stop_and_process(mut s: Session, bus: &bus::Bus, stop_at: Instant) {
+fn stop_and_process(mut s: Session, bus: &bus::Bus, stop_at: Instant, stop_reason: &str) {
     // Snapshot the start anchors before we move `s.cap` out via finish().
     let started = s.started;
     let started_wall = s.started_wall.clone();
@@ -264,7 +270,7 @@ fn stop_and_process(mut s: Session, bus: &bus::Bus, stop_at: Instant) {
     // key and audio truly stopping. If a word got clipped, compare `audio` here against how long
     // you spoke: shorter than your speech => capture stopped early (see capture.rs EOF/read-error
     // lines); matches your speech but still feels cut => it was ended early (see stop reason).
-    eprintln!(
+    vlog!(
         "voicechat: [{}] recording ENDED — {:.2}s audio ({} samples); \
          {}ms since HOTKEY-END (parec drain {}ms); total record window {:.2}s",
         clock::stamp(),
@@ -277,14 +283,19 @@ fn stop_and_process(mut s: Session, bus: &bus::Bus, stop_at: Instant) {
 
     if samples.len() < sample_rate as usize / 5 {
         // < ~0.2 s captured — treat as a no-op tap.
-        eprintln!("voicechat: too little audio, ignoring");
+        vlog!("voicechat: too little audio, ignoring");
+        flog::record(&flog::Turn {
+            started: &started_wall, stop_reason, audio_secs, samples: samples.len(),
+            transcribe_ms: 0, outcome: "too-short", raw: "", text: "", recording: None,
+        });
         state::write("idle", 0.0);
         return;
     }
+    let n_samples = samples.len();
 
     state::write("processing", 0.0);
     let stt_started = Instant::now();
-    eprintln!(
+    vlog!(
         "voicechat: [{}] transcribe START ({:.2}s audio -> NulSpeech2Text)",
         clock::stamp(),
         audio_secs
@@ -306,19 +317,26 @@ fn stop_and_process(mut s: Session, bus: &bus::Bus, stop_at: Instant) {
     let outcome = match rrx.recv_timeout(watchdog) {
         Ok(r) => r,
         Err(_) => {
-            eprintln!(
+            vlog!(
                 "voicechat: [{}] transcribe WATCHDOG — no response from NulSpeech2Text within {}s; \
                  abandoning turn (daemon stays responsive)",
                 clock::stamp(),
                 watchdog.as_secs()
             );
             flash_error();
+            flog::record(&flog::Turn {
+                started: &started_wall, stop_reason, audio_secs, samples: n_samples,
+                transcribe_ms: stt_started.elapsed().as_millis(), outcome: "watchdog",
+                raw: "", text: "", recording: None,
+            });
             return;
         }
     };
     match outcome {
-        Ok(raw) => {
-            eprintln!(
+        Ok(stt::Transcribed { text: raw, recording }) => {
+            let transcribe_ms = stt_started.elapsed().as_millis();
+            let rec_str = recording.as_ref().map(|p| p.to_string_lossy().into_owned());
+            vlog!(
                 "voicechat: [{}] transcribe DONE in {}ms",
                 clock::stamp(),
                 stt_started.elapsed().as_millis()
@@ -327,15 +345,22 @@ fn stop_and_process(mut s: Session, bus: &bus::Bus, stop_at: Instant) {
             // stays verbatim on the bus/STT side; this only cleans what we paste. A pure-filler
             // utterance cleans to empty and is treated the same as an empty transcript.
             let text = clean::strip_fillers(&raw);
+            // HISTORY: the full turn (raw + pasted text + where the WAV is) goes to
+            // ~/.cache/voicechat/history.jsonl regardless of what journald keeps.
+            flog::record(&flog::Turn {
+                started: &started_wall, stop_reason, audio_secs, samples: n_samples,
+                transcribe_ms, outcome: if text.is_empty() { "empty" } else { "delivered" },
+                raw: &raw, text: &text, recording: rec_str.as_deref(),
+            });
             if !text.is_empty() {
-                eprintln!("voicechat: \"{text}\"");
+                vlog!("voicechat: \"{text}\"");
                 if let Err(e) = paste::deliver(&text, bus) {
-                    eprintln!("voicechat: delivery failed: {e}");
+                    vlog!("voicechat: delivery failed: {e}");
                 }
                 // TIMELINE close: text is on the clipboard/pasted. `chars` lets you spot a
                 // truncated transcript at a glance (pair it with the audio length above); the
                 // whole-turn figure is start-of-recording → delivered.
-                eprintln!(
+                vlog!(
                     "voicechat: [{}] DELIVERED — {} chars, {}ms since HOTKEY-END, whole turn {:.2}s (started [{}])",
                     clock::stamp(),
                     text.chars().count(),
@@ -347,12 +372,17 @@ fn stop_and_process(mut s: Session, bus: &bus::Bus, stop_at: Instant) {
                 thread::sleep(Duration::from_millis(250));
                 state::write("idle", 0.0);
             } else {
-                eprintln!("voicechat: empty transcript");
+                vlog!("voicechat: empty transcript");
                 flash_error();
             }
         }
         Err(e) => {
-            eprintln!("voicechat: transcribe failed: {e}");
+            vlog!("voicechat: transcribe failed: {e}");
+            flog::record(&flog::Turn {
+                started: &started_wall, stop_reason, audio_secs, samples: n_samples,
+                transcribe_ms: stt_started.elapsed().as_millis(), outcome: "failed",
+                raw: &e, text: "", recording: None,
+            });
             flash_error();
         }
     }
@@ -393,7 +423,7 @@ fn spawn_voiceagent_command() {
                 let _ = c.wait();
             });
         }
-        Err(e) => eprintln!("voicechat: failed to launch `{prog}`: {e}"),
+        Err(e) => vlog!("voicechat: failed to launch `{prog}`: {e}"),
     }
 }
 

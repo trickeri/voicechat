@@ -84,7 +84,7 @@ fn parse_mode(mode: &str, option: Option<&str>) -> Mode {
             combo: option.map(str::to_string).unwrap_or_else(default_combo),
         },
         other => {
-            eprintln!("voicechat: unknown rule mode '{other}', treating as paste");
+            vlog!("voicechat: unknown rule mode '{other}', treating as paste");
             Mode::Paste {
                 combo: option.map(str::to_string).unwrap_or_else(default_combo),
             }

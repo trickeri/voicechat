@@ -57,7 +57,7 @@ where
         .filter(is_keyboard)
         .collect();
     if devices.is_empty() {
-        eprintln!(
+        vlog!(
             "voicechat: any-key-stop off (no readable keyboard in /dev/input — add yourself \
              to the 'input' group, or set VOICECHAT_ANYKEY_STOP=0 to silence this)"
         );
@@ -101,7 +101,7 @@ where
                                 // DIAG: name the exact key that ended the recording so a
                                 // mysterious "it cut off and I didn't press anything" can be
                                 // traced to a real keypress (or ruled out entirely).
-                                eprintln!("voicechat: any-key-stop fired on {key:?}");
+                                vlog!("voicechat: any-key-stop fired on {key:?}");
                                 on_key();
                             }
                             return;

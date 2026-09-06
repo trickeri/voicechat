@@ -69,7 +69,7 @@ pub fn start() -> Result<Capture, String> {
                     // the pipe on a normal stop — expected, so stay quiet (it was firing on every
                     // single stop and crying wolf).
                     if run.load(Ordering::Relaxed) {
-                        eprintln!(
+                        vlog!(
                             "voicechat: capture: parec EOF after {:.1}s ({} samples) — stream ended \
                              UNEXPECTEDLY mid-dictation, capturing stops (session still listening!)",
                             started.elapsed().as_secs_f32(),
@@ -98,7 +98,7 @@ pub fn start() -> Result<Capture, String> {
                     }
                 }
                 Err(e) => {
-                    eprintln!(
+                    vlog!(
                         "voicechat: capture: parec read error after {:.1}s ({} samples): {e} \
                          — capturing stops (session still listening!)",
                         started.elapsed().as_secs_f32(),

@@ -64,7 +64,7 @@ impl Bus {
         let _ = std::fs::remove_file(&path);
         match UnixListener::bind(&path) {
             Ok(listener) => {
-                eprintln!("voicechat: transcript socket at {}", path.display());
+                vlog!("voicechat: transcript socket at {}", path.display());
                 let accept_clients = clients.clone();
                 thread::spawn(move || {
                     for stream in listener.incoming() {
@@ -74,13 +74,13 @@ impl Bus {
                                     list.push(s);
                                 }
                             }
-                            Err(e) => eprintln!("voicechat: socket accept failed: {e}"),
+                            Err(e) => vlog!("voicechat: socket accept failed: {e}"),
                         }
                     }
                 });
             }
             Err(e) => {
-                eprintln!("voicechat: could not bind {} ({e}); transcript socket disabled", path.display());
+                vlog!("voicechat: could not bind {} ({e}); transcript socket disabled", path.display());
             }
         }
         Bus { clients }

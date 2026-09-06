@@ -220,3 +220,12 @@ On non-KDE desktops, just bind `voicechat toggle` to a key in your DE's keyboard
 voicechat            run the daemon (the service does this)
 voicechat toggle     start/stop listening (bind this to your shortcut)
 ```
+
+## Diagnostics files (survive journald rate-limiting)
+
+Every diagnostic line is also appended to `~/.cache/voicechat/voicechat.log`, and every turn is
+recorded to `~/.cache/voicechat/history.jsonl` (start/stop times, stop reason, audio length,
+transcribe time, raw and pasted text). The exact WAV sent to the STT server is kept in
+`~/.cache/voicechat/recordings/` (last 10; `VOICECHAT_KEEP_RECORDINGS=N`, 0 disables).
+`voicechat last [N]` prints the last N turns. Pair a bad turn's WAV with the server's own
+archive (`~/.cache/NulSpeech2Text/archive/`) to see whether the audio or the model lost the words.

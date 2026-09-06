@@ -9,6 +9,25 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Local wall-clock as "YYYY-MM-DD HH:MM:SS.mmm" (for the file log / history, which outlive a day).
+pub fn stamp_full() -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = now.as_secs() as libc::time_t;
+    let millis = now.subsec_millis();
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let ok = unsafe { !libc::localtime_r(&secs, &mut tm).is_null() };
+    if ok {
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
+            tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, millis
+        )
+    } else {
+        format!("{}.{:03}", now.as_secs(), millis)
+    }
+}
+
 /// Local wall-clock as "HH:MM:SS.mmm". Falls back to raw "epoch.mmm" if the system clock
 /// is somehow before the epoch or localtime_r fails (never fatal — this is only logging).
 pub fn stamp() -> String {

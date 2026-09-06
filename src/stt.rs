@@ -71,9 +71,16 @@ fn tail_pad_ms() -> u32 {
         .unwrap_or(800)
 }
 
-/// Transcribe samples via NulSpeech2Text, returning the transcript as a single
-/// line (internal whitespace/newlines collapsed to single spaces).
-pub fn transcribe(samples: &[f32], sample_rate: u32) -> Result<String, String> {
+pub struct Transcribed {
+    /// Transcript as a single line (internal whitespace/newlines collapsed to single spaces).
+    pub text: String,
+    /// Where the exact WAV that was POSTed landed in the recordings ring (if enabled).
+    pub recording: Option<std::path::PathBuf>,
+}
+
+/// Transcribe samples via NulSpeech2Text. The WAV that goes over the wire is also saved to the
+/// recordings ring first, so a bad transcript can be replayed against the server verbatim.
+pub fn transcribe(samples: &[f32], sample_rate: u32) -> Result<Transcribed, String> {
     // Pad trailing silence so the decoder doesn't drop the last word on an abrupt cutoff.
     let pad = (sample_rate as u64 * tail_pad_ms() as u64 / 1000) as usize;
     let wav = if pad > 0 {
@@ -84,6 +91,7 @@ pub fn transcribe(samples: &[f32], sample_rate: u32) -> Result<String, String> {
     } else {
         wav_bytes(samples, sample_rate)?
     };
+    let recording = crate::flog::save_recording(&wav);
     let boundary = "----voicechatBoundary7e3f";
     let mut body: Vec<u8> = Vec::with_capacity(wav.len() + 256);
     let field = |name: &str, value: &str, body: &mut Vec<u8>| {
@@ -117,5 +125,8 @@ pub fn transcribe(samples: &[f32], sample_rate: u32) -> Result<String, String> {
     // (newlines included) into single spaces so dictation pastes as one clean
     // line — otherwise terminals/Claude show a "[Pasted +N lines]" chip instead
     // of the text.
-    Ok(text.split_whitespace().collect::<Vec<_>>().join(" "))
+    Ok(Transcribed {
+        text: text.split_whitespace().collect::<Vec<_>>().join(" "),
+        recording,
+    })
 }
