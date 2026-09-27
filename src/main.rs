@@ -56,6 +56,14 @@ fn send_toggle() {
         .and_then(|s| s.trim().parse::<i32>().ok());
     match pid {
         Some(pid) => {
+            // HOTKEY TRACE (1/3): this CLI is what the Meta+Escape shortcut runs. If a press
+            // produced NO "toggle CLI invoked" line at all, KDE never launched us — the shortcut
+            // itself didn't fire (kglobalaccel), and nothing downstream is to blame.
+            vlog!(
+                "voicechat: [{}] toggle CLI invoked by {} -> SIGUSR1 to daemon pid {pid}",
+                clock::stamp(),
+                parent_desc()
+            );
             // SAFETY: kill(2) with a parsed pid and a fixed signal.
             let rc = unsafe { libc::kill(pid, SIGUSR1) };
             if rc != 0 {
@@ -70,10 +78,19 @@ fn send_toggle() {
     }
 }
 
+/// "comm (pid N)" of our parent process — who ran `voicechat toggle` (kglobalaccel/kwin for
+/// the shortcut, plasmashell for the taskbar hex, a shell for a manual run).
+fn parent_desc() -> String {
+    let ppid = std::os::unix::process::parent_id();
+    let comm = std::fs::read_to_string(format!("/proc/{ppid}/comm")).unwrap_or_default();
+    format!("{} (pid {ppid})", comm.trim())
+}
+
 /// What the daemon's main loop reacts to.
 enum Ev {
-    /// Push-to-talk hotkey (SIGUSR1): start if idle, stop+process if listening.
-    Toggle,
+    /// Push-to-talk hotkey (SIGUSR1): start if idle, stop+process if listening. Carries the
+    /// instant the signal arrived so a toggle stuck behind a busy main loop shows its delay.
+    Toggle(Instant),
     /// Any key was pressed while listening (the any-key-stop watcher): stop+process.
     KeyFinish,
     /// SIGTERM/SIGINT: shut down.
@@ -107,7 +124,14 @@ fn run_daemon() {
         .expect("register signals");
     thread::spawn(move || {
         for sig in signals.forever() {
-            let ev = if sig == SIGUSR1 { Ev::Toggle } else { Ev::Shutdown };
+            let ev = if sig == SIGUSR1 {
+                // HOTKEY TRACE (2/3): logged from the signal thread, so it appears even while
+                // the main loop is busy transcribing/pasting.
+                vlog!("voicechat: [{}] SIGUSR1 received", clock::stamp());
+                Ev::Toggle(Instant::now())
+            } else {
+                Ev::Shutdown
+            };
             let _ = sig_tx.send(ev);
         }
     });
@@ -121,7 +145,17 @@ fn run_daemon() {
 
     for ev in rx {
         match ev {
-            Ev::Toggle => {
+            Ev::Toggle(received) => {
+                // HOTKEY TRACE (3/3): what the daemon decided. A toggle that waited behind a
+                // long transcribe/paste is flagged — it lands late and can look "ignored".
+                let queued_ms = received.elapsed().as_millis();
+                vlog!(
+                    "voicechat: [{}] toggle handled — state={}, queued {}ms{}",
+                    clock::stamp(),
+                    if session.is_some() { "listening" } else { "idle" },
+                    queued_ms,
+                    if queued_ms > 300 { " (DELAYED: main loop was busy)" } else { "" }
+                );
                 if let Some(s) = session.take() {
                     let stop_at = Instant::now();
                     // TIMELINE: this is the exact instant the END hotkey was seen by the daemon.
@@ -139,13 +173,23 @@ fn run_daemon() {
                     // toggle (taskbar hex, gesture daemon, stray `voicechat toggle`) ended it.
                     vlog!("voicechat: stop reason = SIGUSR1 toggle (hotkey / taskbar / CLI)");
                     stop_and_process(s, &bus, stop_at, "SIGUSR1-toggle"); // normal hotkey stop — no guard set
-                } else if last_keystop.map_or(true, |t| t.elapsed() >= ECHO_GUARD) {
+                } else if let Some(t) = last_keystop.filter(|t| t.elapsed() < ECHO_GUARD) {
+                    // Previously silent: a press right after an any-key-stop is treated as the
+                    // hotkey's own echo and dropped — no sound, nothing starts.
+                    vlog!(
+                        "voicechat: toggle IGNORED as echo of any-key-stop {}ms ago (guard {}ms) — no recording started",
+                        t.elapsed().as_millis(),
+                        ECHO_GUARD.as_millis()
+                    );
+                } else {
                     // No-focus routing: if nothing is focused (the desktop), this hotkey is an
                     // OS voice-command trigger, not dictation. Hand off to `voiceagent command`
                     // (which owns its own mic -> STT -> classify -> action) and do NOT start a
                     // recording here — otherwise we'd double-record. When a window IS focused,
                     // fall through to normal dictation below.
-                    if no_window_focused() {
+                    let focus = read_focus();
+                    vlog!("voicechat: focus check — {}", focus.describe());
+                    if focus.is_desktop() {
                         vlog!("voicechat: no focus -> handing off to `voiceagent command`");
                         spawn_voiceagent_command();
                         continue;
@@ -388,20 +432,102 @@ fn stop_and_process(mut s: Session, bus: &bus::Bus, stop_at: Instant, stop_reaso
     }
 }
 
-/// True when no real application window is focused (the desktop is "focused"): the focus hint
-/// file is missing/empty, or names the shell (plasmashell). Mirrors the desktop/System detection
-/// in `rules.rs` so the no-focus hotkey routing agrees with the paste guard. Unset/missing focus
-/// file = treat as desktop (no focus), so the OS-command path is reachable without the optional
-/// focus listener installed; install it to get true dictation-vs-command switching.
-fn no_window_focused() -> bool {
+/// Snapshot of the focus hint file at hotkey time, kept whole so the routing decision can be
+/// logged with its evidence (contents, size, how stale).
+struct Focus {
+    /// Lowercased, trimmed contents ("" if missing/unreadable/empty).
+    app: String,
+    /// None = file missing/unreadable.
+    size: Option<u64>,
+    /// Age of the file's last write, if known.
+    age_ms: Option<u128>,
+    /// Set when the taskbar file was empty and SystemFlow's KWin-side focus overrode it.
+    kwin_app: Option<String>,
+}
+
+impl Focus {
+    /// True when no real application window is focused (the desktop is "focused"): the focus
+    /// hint file is missing/empty, or names the shell (plasmashell). Mirrors the desktop/System
+    /// detection in `rules.rs` so the no-focus hotkey routing agrees with the paste guard.
+    /// Unset/missing focus file = treat as desktop (no focus), so the OS-command path is
+    /// reachable without the optional focus listener installed; install it to get true
+    /// dictation-vs-command switching.
+    fn is_desktop(&self) -> bool {
+        let app = self.kwin_app.as_deref().unwrap_or(&self.app);
+        app.is_empty() || app.contains("plasmashell")
+    }
+
+    /// A 0-byte file written a few ms ago = we read it mid-rewrite (the writer truncates, then
+    /// writes); an old empty file = the writer really published "nothing focused".
+    fn describe(&self) -> String {
+        let age = self.age_ms.map_or("?".into(), |a| format!("{a}ms"));
+        let verdict = if self.is_desktop() { "desktop" } else { "dictation" };
+        if let Some(k) = &self.kwin_app {
+            let file = match self.size {
+                None => "MISSING".to_string(),
+                Some(0) => format!("EMPTY (0 bytes, written {age} ago)"),
+                Some(_) => format!("'{}' (written {age} ago)", self.app),
+            };
+            let k = if k.is_empty() { "<desktop>" } else { k.as_str() };
+            return format!("active-window {file}, but SystemFlow/KWin says '{k}' -> {verdict}");
+        }
+        match self.size {
+            None => "active-window file MISSING -> desktop".into(),
+            Some(0) => format!("active-window EMPTY (0 bytes, written {age} ago) -> desktop"),
+            Some(n) => format!(
+                "active-window='{}' ({n} bytes, written {age} ago) -> {}",
+                self.app,
+                if self.is_desktop() { "desktop" } else { "dictation" }
+            ),
+        }
+    }
+}
+
+fn read_focus() -> Focus {
     let file = std::env::var("VOICECHAT_ACTIVE_WINDOW_FILE")
         .map(PathBuf::from)
         .unwrap_or_else(|_| state::cache_dir().join("active-window"));
-    let focus = std::fs::read_to_string(file)
+    let md = std::fs::metadata(&file).ok();
+    let app = std::fs::read_to_string(&file)
         .unwrap_or_default()
         .trim()
         .to_lowercase();
-    focus.is_empty() || focus.contains("plasmashell")
+    // The taskbar writes "" whenever focus is on something that isn't a taskbar entry (popups,
+    // OSDs, overlays) — not only the desktop — which misrouted Meta+Esc to the voice agent.
+    // When it says empty, ask SystemFlow (KWin's own activeWindow, republished on every focus
+    // change into layers.json) whether the desktop is REALLY focused.
+    let kwin_app = if app.is_empty() { kwin_focus() } else { None };
+    Focus {
+        app,
+        size: md.as_ref().map(|m| m.len()),
+        age_ms: md
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .map(|d| d.as_millis()),
+        kwin_app,
+    }
+}
+
+/// KWin's focused app from SystemFlow's `~/.cache/systemflow/layers.json`: Some("") when the
+/// desktop (or nothing) is focused, Some(app) for a real window, None if unavailable.
+fn kwin_focus() -> Option<String> {
+    let home = std::env::var("HOME").ok()?;
+    let json = std::fs::read_to_string(format!("{home}/.cache/systemflow/layers.json")).ok()?;
+    kwin_focus_from(&json)
+}
+
+fn kwin_focus_from(json: &str) -> Option<String> {
+    let field = |key: &str| -> Option<&str> {
+        let i = json.find(&format!("\"{key}\":"))? + key.len() + 3;
+        let rest = &json[i..];
+        let end = rest.find([',', '}'])?;
+        Some(rest[..end].trim())
+    };
+    if field("activeIsDesktop")? == "true" {
+        return Some(String::new());
+    }
+    let app = field("activeApp")?.trim_matches('"').to_lowercase();
+    Some(app)
 }
 
 /// Launch the OS voice-command agent (`voiceagent command`) detached. Overridable via
@@ -451,4 +577,21 @@ fn flash_error() {
     state::write("error", 0.0);
     thread::sleep(Duration::from_millis(1100));
     state::write("idle", 0.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kwin_focus_from;
+
+    #[test]
+    fn kwin_focus_parses_layers_json() {
+        let app = r#"{"activeLayer":0,"activeWindow":"{x}","activeApp":"com.mitchellh.Ghostty","activeIsDesktop":false,"apps":{}}"#;
+        assert_eq!(kwin_focus_from(app).as_deref(), Some("com.mitchellh.ghostty"));
+        let desk = r#"{"activeApp":"org.kde.plasmashell","activeIsDesktop":true}"#;
+        assert_eq!(kwin_focus_from(desk).as_deref(), Some(""));
+        let none = r#"{"activeApp":"","activeIsDesktop":true}"#;
+        assert_eq!(kwin_focus_from(none).as_deref(), Some(""));
+        // Old SystemFlow without the fields -> no opinion, keep the taskbar's answer.
+        assert_eq!(kwin_focus_from(r#"{"activeLayer":0}"#), None);
+    }
 }
