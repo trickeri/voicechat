@@ -122,3 +122,34 @@ fn is_keyboard(d: &Device) -> bool {
         keys.contains(Key::KEY_ENTER) || keys.contains(Key::KEY_SPACE)
     })
 }
+
+/// Block (up to `max`) until no Ctrl/Shift/Alt/Meta key is physically held on any keyboard.
+///
+/// The paste is a synthesized Ctrl+Shift+V; if the user is still holding the modifier of the
+/// chord that ended dictation (e.g. Meta from Meta+Esc), the compositor merges it in and the
+/// app sees Meta+Ctrl+Shift+V — no paste. Until 2026-11-28 a broken clipboard wait (wl-copy
+/// against a dead Wayland socket) masked this with a 1.5 s delay. Reads EVIOCGKEY state, so it
+/// works without the watcher running. Returns how long it waited.
+pub fn wait_modifiers_released(max: Duration) -> Duration {
+    const MODS: [Key; 8] = [
+        Key::KEY_LEFTCTRL, Key::KEY_RIGHTCTRL, Key::KEY_LEFTSHIFT, Key::KEY_RIGHTSHIFT,
+        Key::KEY_LEFTALT, Key::KEY_RIGHTALT, Key::KEY_LEFTMETA, Key::KEY_RIGHTMETA,
+    ];
+    let devices: Vec<Device> = evdev::enumerate()
+        .map(|(_, d)| d)
+        .filter(is_keyboard)
+        // ydotool's own virtual keyboard is what we're about to type with — ignore it.
+        .filter(|d| !d.name().unwrap_or("").contains("ydotoold"))
+        .collect();
+    let start = Instant::now();
+    loop {
+        let held = devices.iter().any(|d| {
+            d.get_key_state()
+                .map_or(false, |s| MODS.iter().any(|m| s.contains(*m)))
+        });
+        if !held || start.elapsed() >= max {
+            return start.elapsed();
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+}

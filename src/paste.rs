@@ -92,6 +92,44 @@ fn ydotool_key(seq: &[&str]) -> Result<(), String> {
         .and_then(|s| if s.success() { Ok(()) } else { Err("ydotool exited non-zero".into()) })
 }
 
+/// A wl-copy/wl-paste Command pointed at a Wayland socket that actually exists.
+///
+/// The daemon is started by systemd (WantedBy=default.target) and can come up before Plasma
+/// imports WAYLAND_DISPLAY into the user manager, so it may have no WAYLAND_DISPLAY at all —
+/// and wl-clipboard then falls back to `wayland-0`. Since the Plasma 6.8 update KWin listens on
+/// `wayland-1`, so that fallback silently broke every paste (2026-11-28). Resolve per call:
+/// keep the inherited value if its socket exists, else take the first `wayland-N` socket in
+/// XDG_RUNTIME_DIR.
+fn wl_cmd(prog: &str) -> Command {
+    let mut cmd = Command::new(prog);
+    if let Some(display) = wayland_display() {
+        cmd.env("WAYLAND_DISPLAY", display);
+    }
+    cmd
+}
+
+fn wayland_display() -> Option<String> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("/run/user/1000"));
+    if let Ok(cur) = std::env::var("WAYLAND_DISPLAY") {
+        if !cur.is_empty() && (cur.starts_with('/') || runtime.join(&cur).exists()) {
+            return Some(cur);
+        }
+    }
+    let mut found: Vec<String> = std::fs::read_dir(&runtime)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| {
+            n.strip_prefix("wayland-")
+                .map_or(false, |rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().next()
+}
+
 /// Copy `text` to the clipboard with a PERSISTENT wl-copy and wait until the compositor reports
 /// our text is the selection (so a following paste doesn't race a previous owner). Returns
 /// Ok once copied (whether or not ownership was confirmed within the timeout).
@@ -99,7 +137,7 @@ fn copy(text: &str) -> Result<(), String> {
     // Persistent wl-copy: it daemonizes and keeps serving the clipboard, so a later paste does
     // NOT clear it; a future copy just overrides it. Reap it when it's eventually displaced
     // (otherwise it lingers as a zombie).
-    let child = Command::new("wl-copy")
+    let child = wl_cmd("wl-copy")
         .arg("--")
         .arg(text)
         .spawn()
@@ -115,7 +153,7 @@ fn copy(text: &str) -> Result<(), String> {
     let want = text.trim();
     for _ in 0..50 {
         thread::sleep(Duration::from_millis(30));
-        if let Ok(out) = Command::new("wl-paste").arg("--no-newline").output() {
+        if let Ok(out) = wl_cmd("wl-paste").arg("--no-newline").output() {
             if String::from_utf8_lossy(&out.stdout).trim() == want {
                 return Ok(());
             }
@@ -157,6 +195,10 @@ pub fn deliver(text: &str, bus: &Bus) -> Result<(), String> {
             if dry {
                 vlog!("voicechat: dry paste (clipboard set, no keystroke)");
                 return Ok(());
+            }
+            let waited = crate::keywatch::wait_modifiers_released(Duration::from_millis(1500));
+            if waited >= Duration::from_millis(20) {
+                vlog!("voicechat: waited {}ms for modifiers to be released", waited.as_millis());
             }
             vlog!("voicechat: paste -> {app} ({combo})");
             synthesize(&combo)
