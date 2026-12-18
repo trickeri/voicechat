@@ -1,0 +1,19 @@
+# voicechat vocabulary replacements.
+#
+# Copy to ~/.config/voicechat/vocab.conf (or point VOICECHAT_VOCAB_FILE at it) and edit.
+# Edits take effect on the next dictation — no restart needed.
+#
+# Format: one replacement per line:
+#   wrong phrase => Right Phrase
+#
+# - Case-insensitive whole-word / whole-phrase match (won't corrupt substrings inside words).
+# - Possessives and trailing punctuation still match (`critta's` -> `Krita's`).
+# - Longer phrases win over shorter ones; single pass (replacements are never re-matched).
+# - '#' starts a comment (full line, or after whitespace so `c sharp => C#` works).
+# - All-lowercase replacements preserve leading capitalization (`Lurp` -> `Lerp`, `lurp` -> `lerp`).
+
+# Examples:
+# critta => Krita
+# v ram => VRAM
+# c plus plus => C++
+# c sharp => C#

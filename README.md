@@ -196,6 +196,10 @@ On non-KDE desktops, just bind `voicechat toggle` to a key in your DE's keyboard
   Lines are `pattern  mode  [combo]`; `mode` is `paste` / `clipboard` / `emit`. Re-read each
   dictation. See [`rules.conf.example`](rules.conf.example). Needs the focus hint
   (`VOICECHAT_ACTIVE_WINDOW_FILE`).
+- `VOICECHAT_VOCAB_FILE` — custom vocabulary replacement file (default `~/.config/voicechat/vocab.conf`).
+  Lines are `wrong phrase => Right Phrase`; case-insensitive whole-word/phrase matching, re-read
+  each dictation. Set to empty (`VOICECHAT_VOCAB_FILE=`) to disable. See
+  [`vocab.conf.example`](vocab.conf.example).
 - `VOICECHAT_SOCKET` — Unix socket transcripts are broadcast on (default
   `$XDG_RUNTIME_DIR/voicechat.sock`). Each transcript is one JSON line
   `{"text","app","mode","ts"}`; any app can connect and read to consume voicechat output.

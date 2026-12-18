@@ -51,6 +51,12 @@ fn capitalize_first(s: &str) -> String {
     out
 }
 
+/// True when `tok` closes a sentence (ends with `.`, `!`, or `?`, ignoring trailing quotes/parens).
+fn ends_sentence(tok: &str) -> bool {
+    tok.trim_end_matches(['"', '\'', ')', ']', '\u{201d}', '\u{2019}'])
+        .ends_with(['.', '!', '?'])
+}
+
 /// Strip filler words from a transcript and tidy the spacing/capitalization the removal leaves
 /// behind. May return an empty string if the whole utterance was filler (the caller treats an
 /// empty result the same as an empty transcript).
@@ -59,12 +65,28 @@ pub fn strip_fillers(text: &str) -> String {
     if set.is_empty() {
         return text.trim().to_string();
     }
-    let joined = text
-        .split_whitespace()
-        .filter(|tok| !is_filler(tok, &set))
-        .collect::<Vec<_>>()
-        .join(" ");
-    capitalize_first(joined.trim())
+    let mut kept: Vec<String> = Vec::new();
+    let mut after_sentence_end = false;
+    let mut skipped_since_kept = false;
+
+    for tok in text.split_whitespace() {
+        if is_filler(tok, &set) {
+            skipped_since_kept = true;
+            if ends_sentence(tok) {
+                after_sentence_end = true;
+            }
+            continue;
+        }
+        let word = if after_sentence_end && skipped_since_kept {
+            capitalize_first(tok)
+        } else {
+            tok.to_string()
+        };
+        after_sentence_end = ends_sentence(&word);
+        skipped_since_kept = false;
+        kept.push(word);
+    }
+    capitalize_first(kept.join(" ").trim())
 }
 
 #[cfg(test)]
@@ -87,6 +109,14 @@ mod tests {
     fn removes_midsentence_filler_with_attached_comma() {
         assert_eq!(strip("Hey, um a Claude crashed"), "Hey, a Claude crashed");
         assert_eq!(strip("so um, yeah"), "So yeah");
+    }
+
+    #[test]
+    fn recapitalizes_word_after_sentence_boundary_filler() {
+        assert_eq!(
+            strip("Good enough for now. Um, but if you can fix it."),
+            "Good enough for now. But if you can fix it."
+        );
     }
 
     #[test]

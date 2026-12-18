@@ -18,6 +18,7 @@ mod paste;
 mod rules;
 mod state;
 mod stt;
+mod vocab;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -385,10 +386,11 @@ fn stop_and_process(mut s: Session, bus: &bus::Bus, stop_at: Instant, stop_reaso
                 clock::stamp(),
                 stt_started.elapsed().as_millis()
             );
-            // Strip spoken filler words ("um", "uh", …) before delivery — the raw transcript
-            // stays verbatim on the bus/STT side; this only cleans what we paste. A pure-filler
-            // utterance cleans to empty and is treated the same as an empty transcript.
-            let text = clean::strip_fillers(&raw);
+            // Strip spoken filler words ("um", "uh", …) and apply user vocab replacements
+            // (~/.config/voicechat/vocab.conf) before delivery — the raw transcript stays verbatim
+            // on the STT side; this only cleans what we paste. A pure-filler utterance cleans to
+            // empty and is treated the same as an empty transcript.
+            let text = vocab::apply(&clean::strip_fillers(&raw));
             // HISTORY: the full turn (raw + pasted text + where the WAV is) goes to
             // ~/.cache/voicechat/history.jsonl regardless of what journald keeps.
             flog::record(&flog::Turn {
